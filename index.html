@@ -291,6 +291,32 @@ body.kb-resizing #chat-wrap *,body.kb-resizing #topbar,body.kb-resizing .compose
  font-size:15px;font-weight:600;text-align:start}
 .ctx-item:hover{background:rgba(255,255,255,.08)}
 .ctx-item.danger{color:#ffb3ba}
+#ctx{padding:0;background:none;border:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;min-width:0}
+#ctx-backdrop{position:fixed;inset:0;z-index:158;display:none;background:rgba(2,10,14,.45);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px)}
+#ctx-backdrop.show{display:block;animation:fadeIn .18s ease both}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.ctx-wrap{display:flex;flex-direction:column;gap:8px}
+.ctx-reacts{display:flex;gap:4px;padding:7px 9px;border-radius:999px;background:rgba(16,38,45,.97);
+ border:1px solid var(--stroke);box-shadow:0 16px 40px rgba(0,0,0,.55)}
+.ctx-reacts button{font-size:24px;line-height:1;flex:1;padding:5px 3px;border-radius:999px;transition:transform .22s var(--spring),background .18s}
+.ctx-reacts button:hover{background:rgba(255,255,255,.1);transform:scale(1.2)}
+.ctx-card{min-width:214px;padding:6px;border-radius:18px;background:rgba(16,38,45,.97);
+ border:1px solid var(--stroke);box-shadow:0 20px 48px rgba(0,0,0,.55)}
+/* lightbox */
+#lightbox{position:fixed;inset:0;z-index:300;display:none;background:#000;overflow:hidden}
+#lightbox.show{display:block;animation:fadeIn .18s ease both}
+#lightbox .lb-img{position:absolute;inset:0;margin:auto;width:100%;height:100%;object-fit:contain;
+ transform-origin:center center;will-change:transform;transition:transform .18s ease}
+#lightbox .lb-top{position:absolute;top:0;inset-inline:0;z-index:2;display:flex;justify-content:space-between;
+ padding:14px 14px calc(14px + env(safe-area-inset-top,0));background:linear-gradient(rgba(0,0,0,.55),transparent)}
+.lb-btn{width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;font-size:19px;
+ display:flex;align-items:center;justify-content:center}
+body.lb-open{overflow:hidden}
+/* voice wave */
+.rec-wave i{transition:height .09s linear}
+.vp-track i{transition:background .2s}
+.load-older{display:block;margin:10px auto 4px;padding:9px 16px;border-radius:999px;font-size:13px;font-weight:700;
+ color:var(--muted);background:rgba(255,255,255,.06);border:1px solid var(--stroke)}
 /* voice */
 .voice-player{display:flex;align-items:center;gap:11px;min-width:min(250px,58vw);padding:3px 0}
 .vp-btn{width:42px;height:42px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
@@ -476,7 +502,9 @@ body.kb-resizing #chat-wrap *,body.kb-resizing #topbar,body.kb-resizing .compose
 </div>
 
 <div id="emoji-pop"></div>
+<div id="ctx-backdrop" onclick="closeCtx()"></div>
 <div id="ctx"></div>
+<div id="lightbox"></div>
 <div id="overlay" onclick="closeSheets()"></div>
 <div class="sheet" id="sheet"></div>
 <div id="toasts"></div>
@@ -493,7 +521,7 @@ body.kb-resizing #chat-wrap *,body.kb-resizing #topbar,body.kb-resizing .compose
    The UI only talks to DB/Auth, so nothing else changes.
    ============================================================ */
 const CONFIG = {
-  version: "v2.0",
+  version: "v2.1",
   storageKey: "creativity-team-v2-state",
   sessionKey: "creativity-team-v2-session",
   maxAttachBytes: 8 * 1024 * 1024,   // payloads live in IndexedDB, not localStorage
@@ -1356,6 +1384,7 @@ function expandComposer(focus){
 window.collapseComposer = collapseComposer; window.expandComposer = expandComposer;
 function bindComposer(){
   const cur = currentHolder(); if(!cur) return;
+  msgWindow = 60;
   document.body.classList.remove("composer-collapsed");
   renderMsgs(cur.type, cur.id);
   const inp = $("#composer-input");
@@ -1417,17 +1446,23 @@ function scrollMsgs(smooth=true){
   requestAnimationFrame(()=>{ _progScrollUntil = Date.now() + (smooth ? 700 : 100);
     box.scrollTo({top: box.scrollHeight, behavior: smooth ? "smooth" : "auto"}); });
 }
+let msgWindow = 60;
+function loadOlderMsgs(type, id){ msgWindow += 60; renderMsgs(type, id); }
 function renderMsgs(type, id){
   const box = $("#msgs"); if(!box) return;
   const h = holderOf(type, id); if(!h) return;
-  // Always newest last, never capped to the oldest window.
-  let msgs = [...h.msgs].sort((a,b)=>a.ts-b.ts);
+  const all = [...h.msgs].sort((a,b)=>a.ts-b.ts);
+  let msgs = all;
   if(searchQ.trim()){
     const q = searchQ.trim().toLowerCase();
-    msgs = msgs.filter(m => (m.text||"").toLowerCase().includes(q));
+    msgs = all.filter(m => (m.text||"").toLowerCase().includes(q));
     if(!msgs.length){ box.innerHTML = `<div class="empty glass" style="margin:auto">${t("noResults")}</div>`; return; }
+  } else if(all.length > msgWindow){
+    msgs = all.slice(-msgWindow);
   }
   let html = "", lastDay = "";
+  if(!searchQ.trim() && all.length > msgs.length)
+    html += `<button class="load-older" onclick="loadOlderMsgs('${type}','${id}')">تحميل أقدم (${all.length - msgs.length})</button>`;
   msgs.forEach(m => {
     const dl = dayLabel(m.ts);
     if(dl !== lastDay){ html += `<div class="day-sep">${dl}</div>`; lastDay = dl; }
@@ -1458,7 +1493,7 @@ function msgHTML(type, hid, m, h){
     body += m.attach.pruned || (!m.attach.data && !m.attach.blobId && !m.attach.fileId)
       ? `<span class="file-chip">🗑️ ${t("prunedAttach")}</span>`
       : isImg
-      ? `<span class="upload-wrap"><img class="attach" ${m.attach.blobId && memUrls.has(m.attach.blobId)?`src="${memUrls.get(m.attach.blobId)}"`:m.attach.fileId?`data-cloud-file="${m.attach.fileId}" data-cloud-type="${esc(m.attach.type||"image/jpeg")}"`:m.attach.blobId?`data-blob="${m.attach.blobId}"`:`src="${m.attach.data}"`} alt="${esc(m.attach.name)}" onerror="imgFallback(this)" onclick="if(this.src)window.open(this.src,'_blank')" style="cursor:pointer">${m.uploadPct!=null?`<span class="upload-progress"><span class="upload-bar"><i style="width:${m.uploadPct}%"></i></span><span class="upload-pct">${m.uploadPct>=100?"✓":m.uploadPct+"%"}</span></span>`:""}</span>`
+      ? `<span class="upload-wrap"><img class="attach" ${m.attach.blobId && memUrls.has(m.attach.blobId)?`src="${memUrls.get(m.attach.blobId)}"`:m.attach.fileId?`data-cloud-file="${m.attach.fileId}" data-cloud-type="${esc(m.attach.type||"image/jpeg")}"`:m.attach.blobId?`data-blob="${m.attach.blobId}"`:`src="${m.attach.data}"`} alt="${esc(m.attach.name)}" onerror="imgFallback(this)" onclick="openLightbox(this)" style="cursor:pointer">${m.uploadPct!=null?`<span class="upload-progress"><span class="upload-bar"><i style="width:${m.uploadPct}%"></i></span><span class="upload-pct">${m.uploadPct>=100?"✓":m.uploadPct+"%"}</span></span>`:""}</span>`
       : `<a class="file-chip" ${m.attach.blobId && memUrls.has(m.attach.blobId)?`href="${memUrls.get(m.attach.blobId)}"`:m.attach.fileId?`data-cloud-file="${m.attach.fileId}" data-cloud-type="${esc(m.attach.type||"")}" href="#"`:m.attach.blobId?`data-blob="${m.attach.blobId}" href="#"`:`href="${m.attach.data}"`} download="${esc(m.attach.name)}" style="color:inherit;text-decoration:none">📎 ${esc(m.attach.name)}${m.uploadPct!=null?` <span class="upload-pct">${m.uploadPct>=100?"✓":m.uploadPct+"%"}</span>`:""}</a>`;
   }
   if(m.voicePruned) body += `<span class="file-chip">🗑️ ${t("prunedAttach")}</span>`;
@@ -1493,7 +1528,8 @@ function sendCurrent(){
       replyTo: replyTo ? replyTo.id : undefined};
     cur.h.msgs.push(m);
     Cloud.sendText(cur.type, cur.id, text, m.replyTo)
-      .then(id=>{ m.id = id; m.cloud = true; delete m.pending; save();
+      .then(id=>{ m.id = id; m.cloud = true; delete m.pending;
+                   cur.h.msgs = dedupeMsgs(cur.h.msgs); save();
                    const c = currentHolder();
                    if(c && c.id === cur.id) renderMsgs(c.type, c.id); })
       .catch(()=>{ cur.h.msgs = cur.h.msgs.filter(x=>x!==m); save();
@@ -1571,20 +1607,32 @@ let ctxOpenAt = 0;
 function openCtx(x, y, type, hid, mid){
   const h = holderOf(type, hid); const m = h.msgs.find(v=>v.id===mid); if(!m) return;
   const mine = m.author === me.id;
-  const ctx = $("#ctx");
-  ctx.innerHTML = `
+  const ctx = $("#ctx"), bd = $("#ctx-backdrop");
+  ctx.innerHTML = `<div class="ctx-wrap">
     <div class="ctx-reacts">${REACTS.map(e =>
       `<button onclick="toggleReaction('${type}','${hid}','${mid}','${e}');closeCtx()">${e}</button>`).join("")}</div>
-    <button class="ctx-item" onclick="setReply('${type}','${hid}','${mid}');closeCtx()">↩️ ${t("reply")}</button>
-    ${m.text ? `<button class="ctx-item" onclick="copyMsg('${type}','${hid}','${mid}');closeCtx()">📋 ${t("copy")}</button>` : ""}
-    ${mine && m.text ? `<button class="ctx-item" onclick="editMsg('${type}','${hid}','${mid}');closeCtx()">✏️ ${t("edit")}</button>` : ""}
-    ${mine ? `<button class="ctx-item danger" onclick="deleteMsg('${type}','${hid}','${mid}');closeCtx()">🗑️ ${t("del")}</button>` : ""}`;
-  ctx.classList.add("show"); ctxOpenAt = Date.now();
-  const w = 230, hh = ctx.offsetHeight || 260;
-  ctx.style.left = Math.max(10, Math.min(x, innerWidth - w - 10)) + "px";
-  ctx.style.top = Math.max(10, Math.min(y, innerHeight - hh - 10)) + "px";
+    <div class="ctx-card">
+      <button class="ctx-item" onclick="setReply('${type}','${hid}','${mid}');closeCtx()">↩️ ${t("reply")}</button>
+      ${m.text ? `<button class="ctx-item" onclick="copyMsg('${type}','${hid}','${mid}');closeCtx()">📋 ${t("copy")}</button>` : ""}
+      ${mine && m.text ? `<button class="ctx-item" onclick="editMsg('${type}','${hid}','${mid}');closeCtx()">✏️ ${t("edit")}</button>` : ""}
+      ${mine ? `<button class="ctx-item danger" onclick="deleteMsg('${type}','${hid}','${mid}');closeCtx()">🗑️ ${t("del")}</button>` : ""}
+    </div></div>`;
+  ctx.style.visibility = "hidden";
+  ctx.classList.add("show"); bd.classList.add("show");
+  const el = document.querySelector('.msg[data-mid="' + String(mid).replace(/"/g,'') + '"]');
+  const r = el ? el.getBoundingClientRect() : {left:x, top:y, bottom:y, width:0};
+  const cw = ctx.offsetWidth || 240, ch = ctx.offsetHeight || 250;
+  let left = Math.min(Math.max(8, r.left), Math.max(8, innerWidth - cw - 8));
+  let top = r.top - ch - 10;
+  if(top < 8) top = Math.min(innerHeight - ch - 10, r.bottom + 10);
+  ctx.style.left = left + "px"; ctx.style.top = Math.max(8, top) + "px";
+  ctx.style.visibility = "";
+  ctxOpenAt = Date.now();
 }
-function closeCtx(){ $("#ctx").classList.remove("show"); }
+function closeCtx(){
+  const c = $("#ctx"); if(c) c.classList.remove("show");
+  const b = $("#ctx-backdrop"); if(b) b.classList.remove("show");
+}
 document.addEventListener("pointerdown", e => {
   const ctx = $("#ctx");
   if(ctx.classList.contains("show") && !ctx.contains(e.target) && Date.now()-ctxOpenAt > 60){
@@ -1594,15 +1642,162 @@ document.addEventListener("pointerdown", e => {
   if(pop.classList.contains("show") && !pop.contains(e.target) && !e.target.closest("[onclick*='toggleEmoji']"))
     pop.classList.remove("show");
 }, true);
+document.addEventListener("scroll", () => { if($("#ctx") && $("#ctx").classList.contains("show")) closeCtx(); }, true);
 function bindMsgGestures(el, type, hid){
-  const mid = el.dataset.mid; let timer = null;
+  const mid = el.dataset.mid; let timer = null, sx = 0, sy = 0;
+  const clear = () => { if(timer){ clearTimeout(timer); timer = null; } };
   el.addEventListener("contextmenu", e => { e.preventDefault(); openCtx(e.clientX, e.clientY, type, hid, mid); });
   el.addEventListener("touchstart", e => {
-    const touch = e.touches[0];
-    timer = setTimeout(()=> openCtx(touch.clientX, touch.clientY, type, hid, mid), 480);
+    const tt = e.touches[0]; sx = tt.clientX; sy = tt.clientY;
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      try{ if(navigator.vibrate) navigator.vibrate(12); }catch(_){}
+      openCtx(sx, sy, type, hid, mid);
+    }, 380);
   }, {passive:true});
-  ["touchend","touchmove","touchcancel"].forEach(ev =>
-    el.addEventListener(ev, ()=> clearTimeout(timer), {passive:true}));
+  el.addEventListener("touchmove", e => {
+    const tt = e.touches[0];
+    if(Math.abs(tt.clientX - sx) > 10 || Math.abs(tt.clientY - sy) > 10) clear();
+  }, {passive:true});
+  ["touchend","touchcancel"].forEach(ev => el.addEventListener(ev, clear, {passive:true}));
+  el.addEventListener("dblclick", e => { if(e.target.closest("img")) return; });
+}
+let lbState = {scale:1, x:0, y:0};
+function applyLb(lb){
+  const im = lb && lb.querySelector(".lb-img"); if(!im) return;
+  im.style.transform = "translate(" + lbState.x + "px," + lbState.y + "px) scale(" + lbState.scale + ")";
+}
+function openLightbox(img){
+  const src = img && (img.currentSrc || img.src); if(!src) return;
+  const lb = $("#lightbox"); if(!lb) return;
+  lb.innerHTML = '<div class="lb-top">' +
+      '<button class="lb-btn" onclick="downloadLightbox()" aria-label="save">⤓</button>' +
+      '<button class="lb-btn" onclick="closeLightbox()" aria-label="close">✕</button></div>' +
+      '<img class="lb-img" src="' + src.replace(/"/g,"%22") + '" alt="">';
+  lb.classList.add("show"); document.body.classList.add("lb-open");
+  lbState = {scale:1, x:0, y:0};
+  applyLb(lb);
+  const im = lb.querySelector(".lb-img");
+  let lastTap = 0, sX = 0, sY = 0, bX = 0, bY = 0, dragging = false, pinchD = 0, pinchS = 1, moved = false;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  im.addEventListener("wheel", e => {
+    e.preventDefault();
+    lbState.scale = Math.min(4, Math.max(1, lbState.scale + (e.deltaY < 0 ? 0.22 : -0.22)));
+    if(lbState.scale === 1){ lbState.x = 0; lbState.y = 0; }
+    applyLb(lb);
+  }, {passive:false});
+  im.addEventListener("dblclick", e => {
+    e.preventDefault();
+    lbState.scale = lbState.scale > 1 ? 1 : 2.4;
+    if(lbState.scale === 1){ lbState.x = 0; lbState.y = 0; }
+    applyLb(lb);
+  });
+  im.addEventListener("touchstart", e => {
+    if(e.touches.length === 2){ pinchD = dist(e.touches); pinchS = lbState.scale; return; }
+    const t0 = e.touches[0]; sX = t0.clientX; sY = t0.clientY; bX = lbState.x; bY = lbState.y;
+    dragging = true; moved = false;
+  }, {passive:true});
+  im.addEventListener("touchmove", e => {
+    if(e.touches.length === 2 && pinchD){
+      const d = dist(e.touches);
+      lbState.scale = Math.min(4, Math.max(1, pinchS * (d / pinchD)));
+      applyLb(lb); return;
+    }
+    if(!dragging) return;
+    const t0 = e.touches[0], dx = t0.clientX - sX, dy = t0.clientY - sY;
+    if(Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+    if(lbState.scale > 1){ lbState.x = bX + dx; lbState.y = bY + dy; applyLb(lb); }
+    else if(dy > 0){ im.style.transform = "translate(0px," + dy + "px) scale(1)"; }
+  }, {passive:true});
+  im.addEventListener("touchend", e => {
+    if(e.touches.length < 2) pinchD = 0;
+    if(!dragging) return;
+    dragging = false;
+    if(lbState.scale === 1){
+      const t0 = (e.changedTouches && e.changedTouches[0]) || null;
+      const dy = t0 ? t0.clientY - sY : 0;
+      if(dy > 90){ closeLightbox(); return; }
+      if(!moved){
+        const now = Date.now();
+        if(now - lastTap < 300){
+          lbState.scale = 2.4; applyLb(lb); lastTap = 0; return;
+        }
+        lastTap = now;
+      }
+      applyLb(lb);
+    }
+  }, {passive:true});
+  im.addEventListener("pointerdown", e => {
+    if(e.pointerType !== "mouse") return;
+    dragging = true; moved = false; sX = e.clientX; sY = e.clientY; bX = lbState.x; bY = lbState.y;
+  });
+  im.addEventListener("pointermove", e => {
+    if(e.pointerType !== "mouse" || !dragging || lbState.scale <= 1) return;
+    lbState.x = bX + (e.clientX - sX); lbState.y = bY + (e.clientY - sY); applyLb(lb);
+  });
+  im.addEventListener("pointerup", () => { dragging = false; });
+}
+function closeLightbox(){
+  const lb = $("#lightbox"); if(!lb) return;
+  lb.classList.remove("show"); lb.innerHTML = "";
+  document.body.classList.remove("lb-open");
+  lbState = {scale:1, x:0, y:0};
+}
+function downloadLightbox(){
+  const lb = $("#lightbox"); const im = lb && lb.querySelector(".lb-img"); if(!im) return;
+  const a = document.createElement("a");
+  a.href = im.src; a.download = "creativity-" + Date.now() + ".jpg";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+document.addEventListener("keydown", e => { if(e.key === "Escape"){ closeLightbox(); closeCtx(); } });
+/* edge swipe back: from the right edge in RTL (like iOS) */
+(function bindEdgeBack(){
+  let sx = 0, sy = 0, active = false, dragging = false;
+  const EDGE = 28;
+  const rtl = () => (document.documentElement.getAttribute("dir") === "rtl") ||
+                    (getComputedStyle(document.body).direction === "rtl");
+  document.addEventListener("touchstart", e => {
+    if(e.touches.length !== 1){ active = false; return; }
+    const t0 = e.touches[0];
+    active = rtl() ? (t0.clientX >= innerWidth - EDGE) : (t0.clientX <= EDGE);
+    if(!active) return;
+    sx = t0.clientX; sy = t0.clientY; dragging = false;
+  }, {passive:true});
+  document.addEventListener("touchmove", e => {
+    if(!active || e.touches.length !== 1) return;
+    const t0 = e.touches[0];
+    const dx = rtl() ? (sx - t0.clientX) : (t0.clientX - sx);
+    const dy = Math.abs(t0.clientY - sy);
+    if(dx > 12 && dx > dy) dragging = true;
+  }, {passive:true});
+  document.addEventListener("touchend", e => {
+    if(!active) return;
+    const t0 = (e.changedTouches && e.changedTouches[0]) || null;
+    active = false;
+    if(!t0 || !dragging){ dragging = false; return; }
+    const dx = rtl() ? (sx - t0.clientX) : (t0.clientX - sx);
+    const dy = Math.abs(t0.clientY - sy);
+    dragging = false;
+    if(dx > 70 && dy < 70 && typeof goBack === "function"){
+      const lb = document.getElementById("lightbox");
+      if(lb && lb.classList.contains("show")){ closeLightbox(); return; }
+      if(document.getElementById("ctx") && document.getElementById("ctx").classList.contains("show")){ closeCtx(); return; }
+      try{
+        if(route.projectId || route.ideaId) goBack();
+        else if(route.tab !== "home"){ route.tab = "home"; route.projectId = null; route.ideaId = null; renderAll(); }
+      }catch(_){}
+    }
+  }, {passive:true});
+})();
+function dedupeMsgs(list){
+  const seen = new Set(), out = [];
+  for(let i = list.length - 1; i >= 0; i--){
+    const m = list[i];
+    if(!m || !m.id || seen.has(m.id)) continue;
+    seen.add(m.id); out.push(m);
+  }
+  return out.reverse();
 }
 function copyMsg(type, hid, mid){
   const m = holderOf(type,hid).msgs.find(x=>x.id===mid);
@@ -1829,11 +2024,38 @@ function deleteTask(pid, tid){
 
 /* ---------------- voice ---------------- */
 let recorder = null, recChunks = [], recStart = 0, recTimer = null, pendingVoice = null;
+let recAC = null, recAnalyser = null, recRaf = 0, recLevels = [];
 const fmtDur = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
+const waveCache = {};
+function barsFromPeaks(peaks, n){
+  const src = peaks && peaks.length ? peaks : Array.from({length:n},(_,i)=>0.35+0.45*Math.abs(Math.sin(i*1.7)));
+  const out = [];
+  for(let i=0;i<n;i++){
+    const a = Math.floor(i*src.length/n), b = Math.max(a+1, Math.floor((i+1)*src.length/n));
+    let v = 0; for(let j=a;j<b;j++) v = Math.max(v, src[j]||0);
+    out.push(v);
+  }
+  const mx = Math.max.apply(null, out) || 1;
+  return out.map(v => Math.max(0.14, Math.min(1, v/mx)));
+}
+async function voicePeaks(src){
+  try{
+    const res = await fetch(src); const buf = await res.arrayBuffer();
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    const ab = await ac.decodeAudioData(buf.slice(0));
+    const data = ab.getChannelData(0), N = 90, step = Math.max(1, Math.floor(data.length/N)), peaks = [];
+    for(let i=0;i<N;i++){ let mx = 0; const off = i*step;
+      for(let j=0;j<step;j+=4){ const v = Math.abs(data[off+j]||0); if(v>mx) mx = v; }
+      peaks.push(mx); }
+    try{ ac.close(); }catch(_){}
+    return peaks;
+  }catch(e){ return null; }
+}
 function voicePlayerHTML(m){
-  const bars = Array.from({length:24},(_,i)=>{
-    const hgt = 6 + Math.abs(Math.sin(i*1.7 + (m.ts%97))) * 22;
-    return `<i style="height:${hgt.toFixed(0)}px"></i>`; }).join("");
+  const peaks = waveCache[m.id];
+  const heights = barsFromPeaks(peaks, 32);
+  const bars = heights.map(h => `<i style="height:${(5 + h*24).toFixed(0)}px"></i>`).join("");
   return `<div class="voice-player" data-vp="${m.id}">
     <button class="vp-btn" onclick="toggleVoice(this,'${m.id}')" aria-label="play">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button>
@@ -1842,33 +2064,52 @@ function voicePlayerHTML(m){
   </div>`;
 }
 const audioCache = {};
+const PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>';
+const PAUSE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.4"/><rect x="14" y="5" width="4" height="14" rx="1.4"/></svg>';
 async function toggleVoice(btn, mid){
   const cur = currentHolder(); if(!cur) return;
   const m = cur.h.msgs.find(x=>x.id===mid); if(!m || !m.voice) return;
   let audio = audioCache[mid];
   if(!audio){
-    const src = m.voice.data ||
-      (m.voice.fileId && Cloud.isCloud() ? await Cloud.fetchFileUrl(m.voice.fileId, m.voice.type).catch(()=>null)
-                                         : await BlobStore.url(m.voice.blobId));
+    let src = m.voice.data;
+    if(!src){
+      if(m.voice.fileId && Cloud.isCloud()) src = await Cloud.fetchFileUrl(m.voice.fileId, m.voice.type).catch(()=>null);
+      else if(m.voice.blobId) src = await BlobStore.url(m.voice.blobId);
+    }
     if(!src){ toast(t("prunedAttach"), true); return; }
     audio = audioCache[mid] = new Audio(src);
+    audio.preload = "metadata";
+    if(!waveCache[mid]){
+      voicePeaks(src).then(pk => {
+        if(!pk) return;
+        waveCache[mid] = pk;
+        const cur2 = currentHolder();
+        if(cur2 && cur2.h.msgs.some(x=>x.id===mid)) renderMsgs(cur2.type, cur2.id);
+      });
+    }
   }
-  const wrap = btn.closest(".voice-player");
+  const wrap = btn.closest(".voice-player"); if(!wrap) return;
   const bars = wrap.querySelectorAll(".vp-track i");
   const timeEl = wrap.querySelector(".vp-time");
-  const playIcon = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>';
-  const pauseIcon = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.4"/><rect x="14" y="5" width="4" height="14" rx="1.4"/></svg>';
-  Object.entries(audioCache).forEach(([id,a])=>{ if(id!==mid && !a.paused) a.pause(); });
+  Object.entries(audioCache).forEach(([id,a]) => { if(id !== mid && !a.paused){ a.pause(); } });
+  document.querySelectorAll(".voice-player .vp-btn").forEach(b => { if(b !== btn) b.innerHTML = PLAY_ICON; });
   if(audio.paused){
-    audio.play(); btn.innerHTML = pauseIcon;
+    const pr = audio.play(); if(pr && pr.catch) pr.catch(()=>{});
+    btn.innerHTML = PAUSE_ICON;
     audio.ontimeupdate = () => {
       const ratio = audio.duration ? audio.currentTime/audio.duration : 0;
-      bars.forEach((b,i)=> b.classList.toggle("played", i/bars.length <= ratio));
-      timeEl.textContent = fmtDur(audio.currentTime);
+      bars.forEach((b,i) => b.classList.toggle("played", i/bars.length <= ratio));
+      const left = (m.voice.dur || audio.duration || 0) - audio.currentTime;
+      timeEl.textContent = fmtDur(Math.max(0, left));
     };
-    audio.onended = () => { btn.innerHTML = playIcon;
-      bars.forEach(b=>b.classList.remove("played")); timeEl.textContent = fmtDur(m.voice.dur||0); };
-  } else { audio.pause(); btn.innerHTML = playIcon; }
+    audio.onended = () => {
+      btn.innerHTML = PLAY_ICON;
+      bars.forEach(b => b.classList.remove("played"));
+      timeEl.textContent = fmtDur(m.voice.dur||0);
+    };
+  } else {
+    audio.pause(); btn.innerHTML = PLAY_ICON;
+  }
 }
 async function startRecording(){
   if(!navigator.mediaDevices || !window.MediaRecorder){ toast(t("micDenied"), true); return; }
@@ -1883,10 +2124,43 @@ async function startRecording(){
     $("#voice-preview").classList.remove("show");
     const tick = () => { $("#rec-time").textContent = fmtDur((Date.now()-recStart)/1000); };
     tick(); recTimer = setInterval(tick, 250);
+    startRecWave(stream);
   }catch(e){ toast(t("micDenied"), true); }
+}
+function startRecWave(stream){
+  try{
+    const AC = window.AudioContext || window.webkitAudioContext;
+    recAC = new AC(); recAnalyser = recAC.createAnalyser();
+    recAnalyser.fftSize = 512;
+    recAC.createMediaStreamSource(stream).connect(recAnalyser);
+    const buf = new Uint8Array(recAnalyser.frequencyBinCount);
+    recLevels = [];
+    const loop = () => {
+      if(!recAnalyser) return;
+      recAnalyser.getByteTimeDomainData(buf);
+      let peak = 0;
+      for(let i=0;i<buf.length;i++){ const v = Math.abs(buf[i]-128)/128; if(v>peak) peak = v; }
+      recLevels.push(peak); if(recLevels.length > 26) recLevels.shift();
+      const bars = document.querySelectorAll("#rec-bar .rec-wave i");
+      bars.forEach((b,i) => {
+        const lv = recLevels[Math.max(0, recLevels.length - bars.length + i)] || 0;
+        b.style.height = (5 + Math.min(1, lv*2.6) * 22).toFixed(0) + "px";
+        b.style.opacity = "1";
+      });
+      recRaf = requestAnimationFrame(loop);
+    };
+    loop();
+  }catch(e){ /* wave is cosmetic */ }
+}
+function stopRecWave(){
+  cancelAnimationFrame(recRaf); recRaf = 0;
+  try{ if(recAC && recAC.close) recAC.close(); }catch(_){}
+  recAC = null; recAnalyser = null;
+  document.querySelectorAll("#rec-bar .rec-wave i").forEach(b => { b.style.height = ""; });
 }
 function stopStream(){
   if(recorder && recorder.stream) recorder.stream.getTracks().forEach(tr=>tr.stop());
+  stopRecWave();
   clearInterval(recTimer); $("#rec-bar").classList.remove("show");
 }
 function cancelRecording(){
@@ -1908,31 +2182,52 @@ function stopRecording(){
 }
 function showVoicePreview(){
   const box = $("#voice-preview"); if(!box || !pendingVoice) return;
-  const bars = Array.from({length:22},(_,i)=>{
-    const hgt = 6 + Math.abs(Math.sin(i*1.9)) * 22;
-    return `<i style="height:${hgt.toFixed(0)}px"></i>`; }).join("");
+  const peaks = barsFromPeaks(recLevels.slice(), 22);
+  const bars = peaks.map(h => `<i style="height:${(5 + h*24).toFixed(0)}px"></i>`).join("");
   box.innerHTML = `
-    <button class="vp-btn" onclick="previewPlay(this)" aria-label="play">
+    <button class="vp-btn" id="pv-btn" onclick="previewPlay(this)" aria-label="play">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button>
-    <div class="vp-track" style="flex:1">${bars}</div>
-    <span class="vp-time">${fmtDur(pendingVoice.dur)}</span>
+    <div class="vp-track" id="pv-track" style="flex:1">${bars}</div>
+    <span class="vp-time" id="pv-time">${fmtDur(pendingVoice.dur)}</span>
     <button class="icon-btn" onclick="discardVoice()" aria-label="${t("discard")}">🗑</button>
     <button class="send-btn" onclick="sendVoice()" aria-label="${t("send")}">
       <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.8-7.5c.8-.35.8-1.45 0-1.8L3.4 3.6c-.66-.28-1.4.2-1.4.92L2 9.3c0 .5.36.94.86 1.04L17 12 2.86 13.66c-.5.1-.86.54-.86 1.04l.01 4.78c0 .72.74 1.2 1.4.92z"/></svg>
     </button>`;
   box.classList.add("show");
 }
-let previewAudio = null;
+let previewAudio = null, previewUrl = null;
 function previewPlay(btn){
   if(!pendingVoice) return;
-  if(previewAudio && !previewAudio.paused){ previewAudio.pause(); return; }
-  previewAudio = new Audio(URL.createObjectURL(pendingVoice.blob));
-  previewAudio.play();
+  const track = $("#pv-track"), timeEl = $("#pv-time");
+  const bars = track ? track.querySelectorAll("i") : [];
+  if(!previewAudio){
+    previewUrl = URL.createObjectURL(pendingVoice.blob);
+    previewAudio = new Audio(previewUrl);
+    previewAudio.preload = "auto";
+  }
+  const reset = () => {
+    if(btn) btn.innerHTML = PLAY_ICON;
+    bars.forEach(b => b.classList.remove("played"));
+    if(timeEl) timeEl.textContent = fmtDur(pendingVoice ? pendingVoice.dur : 0);
+  };
+  if(!previewAudio.paused){ previewAudio.pause(); reset(); return; }
+  if(previewAudio.ended || (previewAudio.duration && previewAudio.currentTime >= previewAudio.duration - 0.05)){
+    try{ previewAudio.currentTime = 0; }catch(_){}
+  }
+  previewAudio.ontimeupdate = () => {
+    const ratio = previewAudio.duration ? previewAudio.currentTime/previewAudio.duration : 0;
+    bars.forEach((b,i) => b.classList.toggle("played", i/bars.length <= ratio));
+    if(timeEl) timeEl.textContent = fmtDur(Math.max(0, (pendingVoice ? pendingVoice.dur : 0) - previewAudio.currentTime));
+  };
+  previewAudio.onended = reset;
+  const pr = previewAudio.play(); if(pr && pr.catch) pr.catch(()=>{});
+  if(btn) btn.innerHTML = PAUSE_ICON;
 }
 function discardVoice(){
   pendingVoice = null;
-  if(previewAudio) previewAudio.pause();
-  $("#voice-preview").classList.remove("show");
+  if(previewAudio){ previewAudio.pause(); previewAudio = null; }
+  if(previewUrl){ try{ URL.revokeObjectURL(previewUrl); }catch(_){} previewUrl = null; }
+  const b = $("#voice-preview"); if(b) b.classList.remove("show");
 }
 async function sendVoice(){
   if(!pendingVoice) return;
@@ -1952,7 +2247,8 @@ async function sendVoice(){
         pct => { msg.uploadPct = Math.min(99, 10 + Math.round(pct*0.89));
                  setUploadPct(msg.id, msg.uploadPct); });
       msg.id = docId; msg.cloud = true; delete msg.pending;
-      msg.uploadPct = 100; renderMsgs(cur.type, cur.id); scrollMsgs();
+      msg.uploadPct = 100; cur.h.msgs = dedupeMsgs(cur.h.msgs);
+      renderMsgs(cur.type, cur.id); scrollMsgs();
       setTimeout(()=>{ delete msg.uploadPct; save();
         const c = currentHolder();
         if(c && c.id === cur.id) renderMsgs(c.type, c.id); }, 900);
@@ -2198,7 +2494,8 @@ const Cloud = (() => {
       if(v.edited) m.edited = true;
       const a = v.attachment;
       if(a && a.fileId){
-        if(String(a.type||"").startsWith("audio/"))
+        if(String(a.type||"").startsWith("audio/") ||
+           /\.(webm|m4a|mp3|ogg|opus|wav|aac)$/i.test(String(a.name||"")))
           m.voice = { dur:a.dur||0, fileId:a.fileId, name:a.name, type:a.type, size:a.size };
         else
           m.attach = { fileId:a.fileId, name:a.name||"file", type:a.type||"", size:a.size||0,
@@ -2362,8 +2659,10 @@ const Cloud = (() => {
     try{ localStorage.setItem("ct_lastseen", JSON.stringify(m)); }catch(e){}
     if(S.unread && S.unread[id]){ S.unread[id] = 0; save(); renderNav(); }
   }
+  let lastMsgSig = "";
   function watchChat(type, id){
     if(unsubChat){ try{unsubChat();}catch(e){} unsubChat = null; }
+    lastMsgSig = "";
     const pid = cloudIdFor(type, id);
     unsubChat = db.collection(TEAM + "/projects/" + pid + "/messages")
       .orderBy("createdAt", "desc").limit(300)
@@ -2374,12 +2673,27 @@ const Cloud = (() => {
         const h = holderOf(type, id); if(!h) return;
         /* keep local optimistic bubbles (uploading/pending) not yet in cloud */
         const cloudIds = new Set(parsed.msgs.map(m=>m.id));
-        const pending = h.msgs.filter(m => (m.uploadPct != null || m.pending) && !cloudIds.has(m.id));
-        h.msgs = parsed.msgs.concat(pending).sort((a,b)=>a.ts-b.ts);
+        const nowMs = Date.now();
+        const pending = h.msgs.filter(m => {
+          if(!(m.uploadPct != null || m.pending)) return false;
+          if(cloudIds.has(m.id)) return false;
+          /* the server copy of this same message already arrived: drop the local twin */
+          const twin = parsed.msgs.some(c =>
+            c.author === m.author &&
+            (m.text ? (c.text||"") === m.text : (!!c.voice === !!m.voice && !!c.attach === !!m.attach)) &&
+            Math.abs((c.ts||0) - (m.ts||0)) < 20000);
+          if(twin) return false;
+          return true;
+        });
+        h.msgs = dedupeMsgs(parsed.msgs.concat(pending).sort((a,b)=>a.ts-b.ts));
+        const sig = h.msgs.map(m => m.id + "|" + (m.text||"").length + "|" + (m.edited?1:0) + "|" + Object.keys(m.reactions||{}).length + "|" + (m.uploadPct==null?"":m.uploadPct)).join("~");
+        const changed = sig !== lastMsgSig;
+        lastMsgSig = sig;
         save();
         const cur = currentHolder();
         if(cur && cur.type === type && cur.id === id){
-          renderMsgs(type, id); paintTyping(); markSeen(type, id);
+          if(changed) renderMsgs(type, id);
+          paintTyping(); markSeen(type, id);
         }
       }, err => { console.warn("[cloud] messages", err && err.code); });
   }

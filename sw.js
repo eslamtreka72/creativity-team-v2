@@ -1,5 +1,5 @@
 /* Creativity Team service worker: Web Push + basic offline cache. */
-const CACHE = "ct-v2-1";
+const CACHE = "ct-v2-2";
 const CORE = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
