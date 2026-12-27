@@ -547,7 +547,7 @@ body.lb-open{overflow:hidden}
    The UI only talks to DB/Auth, so nothing else changes.
    ============================================================ */
 const CONFIG = {
-  version: "v2.2",
+  version: "v2.4",
   storageKey: "creativity-team-v2-state",
   sessionKey: "creativity-team-v2-session",
   maxAttachBytes: 8 * 1024 * 1024,   // payloads live in IndexedDB, not localStorage
@@ -2175,12 +2175,24 @@ async function toggleVoice(btn, mid){
     if(!src){ toast(t("prunedAttach"), true); return; }
     audio = audioCache[mid] = new Audio(src);
     audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      const secs = Math.round(audio.duration || 0);
+      if(secs > 0 && m.voice && !m.voice.dur){
+        m.voice.dur = secs;
+        const el = document.querySelector('.voice-player[data-vp="' + mid + '"] .vp-time');
+        if(el) el.textContent = fmtDur(secs);
+      }
+    };
     if(!waveCache[mid]){
       voicePeaks(src).then(pk => {
         if(!pk) return;
         waveCache[mid] = pk;
-        const cur2 = currentHolder();
-        if(cur2 && cur2.h.msgs.some(x=>x.id===mid)) renderMsgs(cur2.type, cur2.id);
+        /* repaint only this player's bars: never re-render the list while audio is playing */
+        const wrap2 = document.querySelector('.voice-player[data-vp="' + mid + '"] .vp-track');
+        if(wrap2){
+          const hs = barsFromPeaks(pk, 32);
+          wrap2.innerHTML = hs.map(h => '<i style="height:' + (5 + h*24).toFixed(0) + 'px"></i>').join("");
+        }
       });
     }
   }
@@ -2542,7 +2554,7 @@ const Cloud = (() => {
   const CHUNK_BYTES = 700000, MAX_FILE = 2*1024*1024, MAX_SUBS = 5;
   const VAPID_PUBLIC_KEY = "BFoJq7nb9AaBojOOFwf9ZXkO_wInXVVQonvU1jEwkT0s9GRt8e6xkyaNXOMXX3LoD9Ic01u84Qv50K-Y3kVUjTA";
   const PUSH_ENDPOINT = "https://teamspace-push.eslamtreka4.workers.dev/notify";
-  const Q_MARK = "\u2063q:", REACT_MARK = "\u2063react:", TYP_MARK = "\u2063typing\u2063",
+  const Q_MARK = "\u2063q:", REACT_MARK = "\u2063react:", TYP_MARK = "\u2063typing\u2063", DUR_MARK = "\u2063d:",
         PRES_MARK = "\u2063presence\u2063", TPL_MARK = "\u2063tplrm:";
   let mode = "demo";            // demo | checking | cloud
   let sdkState = "idle";        // idle | loading | ready | failed
@@ -2590,7 +2602,7 @@ const Cloud = (() => {
     const keep = [], typing = {}, presence = {}, rx = {};
     (docs||[]).forEach(d => {
       const v = Object.assign({}, d.data ? d.data() : d, { id: d.id });
-      const tx = String(v.text || "");
+      let tx = String(v.text || "");
       const at = tsOf(v.createdAt) || Date.now();
       if(v.authorUid && at > (presence[v.authorUid]||0)) presence[v.authorUid] = at;
       if(tx.startsWith(TPL_MARK)) return;
@@ -2603,6 +2615,14 @@ const Cloud = (() => {
         return;
       }
       let replyTo;
+      let voiceDur = 0;
+      if(tx.startsWith(DUR_MARK)){
+        const rest = tx.slice(DUR_MARK.length), cut = rest.indexOf("\u2063");
+        const durStr = cut > 0 ? rest.slice(0,cut) : rest;
+        voiceDur = Math.max(0, parseInt(durStr, 10) || 0);
+        v.text = cut > 0 ? rest.slice(cut+1) : "";
+        tx = String(v.text || "");
+      }
       if(tx.startsWith(Q_MARK)){
         const rest = tx.slice(Q_MARK.length), cut = rest.indexOf("\u2063");
         if(cut > 0){ replyTo = rest.slice(0,cut); v.text = rest.slice(cut+1); }
@@ -2616,7 +2636,7 @@ const Cloud = (() => {
       if(a && a.fileId){
         if(String(a.type||"").startsWith("audio/") ||
            /\.(webm|m4a|mp3|ogg|opus|wav|aac)$/i.test(String(a.name||"")))
-          m.voice = { dur:a.dur||0, fileId:a.fileId, name:a.name, type:a.type, size:a.size };
+          m.voice = { dur: (a.dur||voiceDur||0), fileId:a.fileId, name:a.name, type:a.type, size:a.size };
         else
           m.attach = { fileId:a.fileId, name:a.name||"file", type:a.type||"", size:a.size||0,
                        chunks:a.chunks||0, isImage:!!a.isImage };
@@ -2976,14 +2996,14 @@ const Cloud = (() => {
     }
     const ref = { fileId, name:info.name, size:info.size, type:info.type,
                   isImage:!!info.isImage, chunks };
-    if(info.dur) ref.dur = info.dur;
     return ref;
   }
   async function sendAttachment(type, id, info, onProgress){
     const pid = cloudIdFor(type, id);
     const ref = await uploadAttachment(info, onProgress);
     const doc = await db.collection(TEAM + "/projects/" + pid + "/messages").add({
-      text:"", authorUid:user.uid, authorName:myName(), createdAt:stamp(), attachment:ref });
+      text: "", authorUid:user.uid, authorName:myName(),
+      createdAt:stamp(), attachment:ref });
     pingPush(pid, doc.id);
     return doc.id;
   }
